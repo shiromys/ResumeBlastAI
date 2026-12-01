@@ -592,7 +592,11 @@ def get_server_status():
 def get_contact_submissions():
     try:
         filter_status = request.args.get('filter', 'all')
-        query = 'select=*'
+        # ✅ FIX: this query had no `order=` clause, unlike every other list
+        # query in this file. Postgres/PostgREST makes no guarantee about
+        # row order without one, so new tickets could land anywhere in the
+        # response instead of at the top — easy to miss in a long list.
+        query = 'select=*&order=created_at.desc'
         if filter_status == 'unread': query += '&status=eq.unread'
         elif filter_status == 'open': query += '&status=eq.open'
         elif filter_status == 'resolved': query += '&status=eq.resolved'
