@@ -49,15 +49,43 @@ function ContactSubmissions({ onTicketUpdate }) {
     loadTickets()
   }, [filter])
 
+  // ✅ NEW: quiet 30s auto-refresh so a newly submitted ticket shows up on
+  // this tab on its own — previously this only ever fetched on mount or
+  // when the filter dropdown changed, so an admin already sitting on this
+  // tab had no way to see a brand-new ticket without reloading the page
+  // or toggling the filter. Deliberately does NOT call loadTickets()
+  // (which flips `loading`/shows the spinner) — this must never interrupt
+  // an admin mid-read of an existing ticket.
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadTicketsQuietly()
+    }, 30000)
+    return () => clearInterval(interval)
+  }, [filter])
+
+  const loadTicketsQuietly = async () => {
+    try {
+      const response = await adminFetch(`${API_URL}/api/admin/contact-submissions?filter=${filter}`)
+      if (!response.ok) return
+      const data = await response.json()
+      setTickets(data.submissions || [])
+      if (onTicketUpdate) {
+        onTicketUpdate()
+      }
+    } catch (error) {
+      console.warn('⚠️ Quiet ticket refresh failed (non-blocking):', error)
+    }
+  }
+
   const loadTickets = async () => {
     setLoading(true)
     try {
       const response = await adminFetch(`${API_URL}/api/admin/contact-submissions?filter=${filter}`)
-      
+
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`)
       }
-      
+
       const data = await response.json()
       setTickets(data.submissions || [])
       console.log('✅ Loaded', data.submissions?.length || 0, 'support tickets')
