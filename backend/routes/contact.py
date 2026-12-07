@@ -4,6 +4,7 @@ import os
 from datetime import datetime
 import requests
 from dotenv import load_dotenv
+from services.nexus_webhook_service import enqueue_webhook
 
 load_dotenv()
 
@@ -63,7 +64,13 @@ def submit_contact():
         
         if response.status_code in [200, 201]:
             print(f"✅ Ticket saved to DB. ID: {ticket_id}")
-            
+
+            # ✅ Nexus: notify the Application Nexus a new ticket arrived.
+            created_row = response.json()
+            new_row_id = (created_row[0] if isinstance(created_row, list) else created_row).get('id')
+            if new_row_id:
+                enqueue_webhook('ticket.created', new_row_id, {'ticket_id': ticket_id})
+
             # 5. Send Email via Brevo
             if BREVO_API_KEY:
                 print(f"📨 Sending email to {SUPPORT_EMAIL}...")

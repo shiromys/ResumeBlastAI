@@ -13,6 +13,7 @@ import AdminGlobalSearch from './AdminGlobalSearch' // ✅ NEW: search users/pay
 import MaintenanceControl from './MaintenanceControl' // ✅ NEW: Maintenance Mode toggle
 import CampaignsOverview from './CampaignsOverview' // ✅ NEW: list of all active campaigns
 import AdminAuditLog from './AdminAuditLog' // ✅ NEW: super-admin-only "who did what, when" log
+import NexusIntegration from './NexusIntegration' // ✅ NEW: Application Nexus API key management
 
 function AdminDashboard({ user, adminRole, onExit }) {
   const [activeTab, setActiveTab] = useState('monitoring')
@@ -123,7 +124,7 @@ function AdminDashboard({ user, adminRole, onExit }) {
       return
     }
     
-    if (activeTab !== 'support' && activeTab !== 'recruiters' && activeTab !== 'plans-pricing' && activeTab !== 'drip' && activeTab !== 'brevo-logs' && activeTab !== 'app-registered' && activeTab !== 'profiles' && activeTab !== 'guest-users') {
+    if (activeTab !== 'support' && activeTab !== 'recruiters' && activeTab !== 'plans-pricing' && activeTab !== 'drip' && activeTab !== 'brevo-logs' && activeTab !== 'app-registered' && activeTab !== 'profiles' && activeTab !== 'guest-users' && activeTab !== 'nexus') {
       fetchData(activeTab)
     } else {
       setLoading(false)
@@ -753,6 +754,14 @@ function AdminDashboard({ user, adminRole, onExit }) {
             Audit Log
             </button>
           )}
+
+          {/* ✅ NEW: Application Nexus key management */}
+          <button
+            className={`nav-item ${activeTab === 'nexus' ? 'active' : ''}`}
+            onClick={() => setActiveTab('nexus')}
+          >
+            Nexus Integration
+          </button>
         </nav>
         
         <div className="sidebar-footer">
@@ -2067,6 +2076,11 @@ function AdminDashboard({ user, adminRole, onExit }) {
                   setDripAutoSearch(n => n + 1)
                 }}
               />
+            )}
+
+            {/* ✅ NEW: Application Nexus key management */}
+            {activeTab === 'nexus' && (
+              <NexusIntegration />
             )}
           </>
         )}
