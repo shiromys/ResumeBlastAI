@@ -5,6 +5,7 @@ import IncompleteProfiles from './IncompleteProfiles'
 import './AdminStyles.css'
 import AppRegisteredRecruiters from './AppRegisteredRecruiters';
 import GuestUsers from './GuestUsers'
+import NexusIntegration from './NexusIntegration' // ✅ NEW: Application Nexus API key management
 
 function AdminDashboard({ user, onExit }) {
   const [activeTab, setActiveTab] = useState('monitoring')
@@ -90,7 +91,7 @@ function AdminDashboard({ user, onExit }) {
       return
     }
     
-    if (activeTab !== 'support' && activeTab !== 'recruiters' && activeTab !== 'drip' && activeTab !== 'brevo-logs' && activeTab !== 'app-registered' && activeTab !== 'profiles' && activeTab !== 'guest-users') {
+    if (activeTab !== 'support' && activeTab !== 'recruiters' && activeTab !== 'drip' && activeTab !== 'brevo-logs' && activeTab !== 'app-registered' && activeTab !== 'profiles' && activeTab !== 'guest-users' && activeTab !== 'nexus') {
       fetchData(activeTab)
     } else {
       setLoading(false)
@@ -637,6 +638,14 @@ function AdminDashboard({ user, onExit }) {
                 {unreadCount}
               </span>
             )}
+          </button>
+
+          {/* ✅ NEW: Application Nexus key management */}
+          <button
+            className={`nav-item ${activeTab === 'nexus' ? 'active' : ''}`}
+            onClick={() => setActiveTab('nexus')}
+          >
+            Nexus Integration
           </button>
         </nav>
         
@@ -1658,6 +1667,11 @@ function AdminDashboard({ user, onExit }) {
               <GuestUsers
                 onConvert={fetchUnreadCount}
               />
+            )}
+
+            {/* ✅ NEW: Application Nexus key management */}
+            {activeTab === 'nexus' && (
+              <NexusIntegration />
             )}
           </>
         )}

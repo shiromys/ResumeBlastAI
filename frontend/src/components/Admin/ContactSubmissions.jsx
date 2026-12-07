@@ -20,19 +20,47 @@ function ContactSubmissions({ onTicketUpdate }) {
     loadTickets()
   }, [filter])
 
+  // ✅ NEW: quiet 30s auto-refresh so a newly submitted ticket shows up on
+  // this tab on its own — previously this only ever fetched on mount or
+  // when the filter dropdown changed, so an admin already sitting on this
+  // tab had no way to see a brand-new ticket without reloading the page
+  // or toggling the filter. Deliberately does NOT call loadTickets()
+  // (which flips `loading`/shows the spinner) — this must never interrupt
+  // an admin mid-read of an existing ticket.
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadTicketsQuietly()
+    }, 30000)
+    return () => clearInterval(interval)
+  }, [filter])
+
+  const loadTicketsQuietly = async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/admin/contact-submissions?filter=${filter}`)
+      if (!response.ok) return
+      const data = await response.json()
+      setTickets(data.submissions || [])
+      if (onTicketUpdate) {
+        onTicketUpdate()
+      }
+    } catch (error) {
+      console.warn('⚠️ Quiet ticket refresh failed (non-blocking):', error)
+    }
+  }
+
   const loadTickets = async () => {
     setLoading(true)
     try {
       const response = await fetch(`${API_URL}/api/admin/contact-submissions?filter=${filter}`)
-      
+
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`)
       }
-      
+
       const data = await response.json()
       setTickets(data.submissions || [])
       console.log('✅ Loaded', data.submissions?.length || 0, 'support tickets')
-      
+
       // Notify parent to update unread count
       if (onTicketUpdate) {
         onTicketUpdate()
@@ -56,12 +84,12 @@ function ContactSubmissions({ onTicketUpdate }) {
     setResolving(true)
     try {
       console.log('🔄 Marking ticket as resolved:', selectedTicket.id)
-      
+
       const response = await fetch(
         `${API_URL}/api/admin/contact-submissions/${selectedTicket.id}/resolve`,
         {
           method: 'PATCH',
-          headers: { 
+          headers: {
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({ status: 'resolved' })
@@ -69,7 +97,7 @@ function ContactSubmissions({ onTicketUpdate }) {
       )
 
       console.log('Response status:', response.status)
-      
+
       if (!response.ok) {
         const errorText = await response.text()
         console.error('Response error:', errorText)
@@ -78,17 +106,17 @@ function ContactSubmissions({ onTicketUpdate }) {
 
       const result = await response.json()
       console.log('✅ Ticket marked as resolved:', result)
-      
+
       // Close dialog
       setShowConfirmDialog(false)
       setSelectedTicket(null)
-      
+
       // Reload tickets
       await loadTickets()
-      
+
       // Show success message
       alert('✅ Ticket has been marked as resolved successfully!')
-      
+
     } catch (error) {
       console.error('❌ Error marking as resolved:', error)
       alert(`Failed to mark ticket as resolved: ${error.message}`)
@@ -150,14 +178,23 @@ function ContactSubmissions({ onTicketUpdate }) {
   }
 
   // Get status display properties
+  // ✅ NEW: 'pending' and 'closed' added — the Application Nexus can set
+  // either via PATCH /support/v1/tickets/{id} (its status enum has 4
+  // values; this app's own UI previously only produced unread/open/
+  // resolved). Without these, a ticket the Nexus marks pending/closed
+  // would render as "Unknown" here instead of a real label.
   const getStatusDisplay = (status) => {
     switch(status) {
       case 'unread':
         return { text: 'Unread', color: '#DC2626', bgColor: '#FEE2E2' }
       case 'open':
         return { text: 'Open', color: '#D97706', bgColor: '#FEF3C7' }
+      case 'pending':
+        return { text: 'Pending', color: '#7C3AED', bgColor: '#EDE9FE' }
       case 'resolved':
         return { text: 'Resolved', color: '#059669', bgColor: '#D1FAE5' }
+      case 'closed':
+        return { text: 'Closed', color: '#374151', bgColor: '#E5E7EB' }
       default:
         return { text: 'Unknown', color: '#6B7280', bgColor: '#F3F4F6' }
     }
@@ -174,10 +211,10 @@ function ContactSubmissions({ onTicketUpdate }) {
   return (
     <div>
       {/* Header with Title and Filter Buttons */}
-      <div style={{ 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center', 
+      <div style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
         marginBottom: '24px',
         flexWrap: 'wrap',
         gap: '16px'
@@ -278,11 +315,11 @@ function ContactSubmissions({ onTicketUpdate }) {
               tickets.map((ticket) => {
                 const statusDisplay = getStatusDisplay(ticket.status)
                 return (
-                  <tr 
+                  <tr
                     key={ticket.id}
-                    style={{ 
-                      background: ticket.status === 'unread' ? '#FEF2F2' : 
-                                 ticket.status === 'resolved' ? '#F0FDF4' : 
+                    style={{
+                      background: ticket.status === 'unread' ? '#FEF2F2' :
+                                 ticket.status === 'resolved' ? '#F0FDF4' :
                                  'white',
                       borderBottom: '1px solid #E5E7EB'
                     }}
@@ -304,20 +341,20 @@ function ContactSubmissions({ onTicketUpdate }) {
                           textTransform: 'capitalize'
                         }}
                       >
-                        <span style={{ 
-                          width: '8px', 
-                          height: '8px', 
-                          borderRadius: '50%', 
-                          background: statusDisplay.color 
+                        <span style={{
+                          width: '8px',
+                          height: '8px',
+                          borderRadius: '50%',
+                          background: statusDisplay.color
                         }}></span>
                         {statusDisplay.text}
                       </span>
                     </td>
 
                     {/* Ticket ID */}
-                    <td style={{ 
-                      fontFamily: 'monospace', 
-                      fontSize: '12px', 
+                    <td style={{
+                      fontFamily: 'monospace',
+                      fontSize: '12px',
                       color: '#6B7280',
                       fontWeight: '600'
                     }}>
@@ -326,8 +363,8 @@ function ContactSubmissions({ onTicketUpdate }) {
 
                     {/* Date */}
                     <td style={{ fontSize: '13px', color: '#374151' }}>
-                      {new Date(ticket.submitted_at).toLocaleDateString('en-US', { 
-                        month: 'short', 
+                      {new Date(ticket.submitted_at).toLocaleDateString('en-US', {
+                        month: 'short',
                         day: 'numeric',
                         hour: '2-digit',
                         minute: '2-digit',
@@ -342,10 +379,10 @@ function ContactSubmissions({ onTicketUpdate }) {
 
                     {/* Email */}
                     <td>
-                      <a 
+                      <a
                         href={`mailto:${ticket.email}`}
-                        style={{ 
-                          color: '#2563EB', 
+                        style={{
+                          color: '#2563EB',
                           textDecoration: 'none',
                           fontSize: '13px',
                           fontWeight: '500'
@@ -358,8 +395,8 @@ function ContactSubmissions({ onTicketUpdate }) {
                     </td>
 
                     {/* Subject */}
-                    <td style={{ 
-                      fontSize: '13px', 
+                    <td style={{
+                      fontSize: '13px',
                       color: '#374151',
                       maxWidth: '150px',
                       overflow: 'hidden',
@@ -498,20 +535,20 @@ function ContactSubmissions({ onTicketUpdate }) {
               }}>
                 ✓
               </div>
-              <h3 style={{ 
-                margin: '0 0 8px 0', 
-                fontSize: '20px', 
-                fontWeight: '700', 
-                color: '#111827' 
+              <h3 style={{
+                margin: '0 0 8px 0',
+                fontSize: '20px',
+                fontWeight: '700',
+                color: '#111827'
               }}>
                 www.resumeblast.ai says
               </h3>
             </div>
 
             {/* Dialog Content */}
-            <p style={{ 
-              fontSize: '15px', 
-              color: '#374151', 
+            <p style={{
+              fontSize: '15px',
+              color: '#374151',
               marginBottom: '24px',
               lineHeight: '1.6',
               textAlign: 'center'
@@ -540,9 +577,9 @@ function ContactSubmissions({ onTicketUpdate }) {
             </div>
 
             {/* Dialog Buttons */}
-            <div style={{ 
-              display: 'flex', 
-              gap: '12px', 
+            <div style={{
+              display: 'flex',
+              gap: '12px',
               justifyContent: 'center'
             }}>
               <button

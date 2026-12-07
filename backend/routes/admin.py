@@ -8,6 +8,7 @@ import traceback
 from urllib.parse import quote
 from services.user_service import UserService
 from routes.auth import _send_reset_code_email  # ✅ NEW: reuse the existing Brevo-based reset-code flow for guest conversion
+from services.nexus_webhook_service import enqueue_webhook  # ✅ NEW: Application Nexus ticket.updated / message.created events
 
 admin_bp = Blueprint('admin', __name__)
 
@@ -612,6 +613,7 @@ def get_unread_count():
 def mark_contact_read(ticket_id):
     try:
         requests.patch(f"{SUPABASE_URL}/rest/v1/support_tickets?id=eq.{ticket_id}", json={'status': 'open'}, headers=_get_headers())
+        enqueue_webhook('ticket.updated', ticket_id, {'changed': ['status']})  # ✅ Nexus
         return jsonify({'success': True}), 200
     except Exception as e: return jsonify({'error': str(e)}), 500
 
@@ -621,7 +623,9 @@ def toggle_resolve_status(ticket_id):
         new_status = request.json.get('status', 'resolved')
         if new_status not in ['open', 'resolved']: return jsonify({'error': 'Invalid status'}), 400
         response = requests.patch(f"{SUPABASE_URL}/rest/v1/support_tickets?id=eq.{ticket_id}", json={'status': new_status}, headers=_get_headers())
-        if response.status_code in [200, 204]: return jsonify({'success': True, 'status': new_status}), 200
+        if response.status_code in [200, 204]:
+            enqueue_webhook('ticket.updated', ticket_id, {'changed': ['status']})  # ✅ Nexus
+            return jsonify({'success': True, 'status': new_status}), 200
         else: return jsonify({'error': 'Failed to update status'}), 500
     except Exception as e: return jsonify({'error': str(e)}), 500
 
@@ -703,17 +707,31 @@ def reply_to_contact_submission(ticket_id):
         # Best-effort history save — the reply has already been sent at this
         # point, so a failure here should not be reported as the reply failing.
         try:
-            requests.post(
+            reply_resp = requests.post(
                 f"{SUPABASE_URL}/rest/v1/support_ticket_replies",
                 json={
                     'ticket_row_id': str(ticket_id),
                     'ticket_id': ref_id,
                     'admin_name': admin_name,
                     'message': message,
+                    'message_type': 'reply',
                     'created_at': datetime.now(timezone.utc).isoformat(),
                 },
                 headers=_get_headers()
             )
+            # ✅ Nexus: tell it a message was added to this ticket, and bump
+            # updated_at (the support_tickets row itself isn't otherwise
+            # touched by a reply, but Nexus's updated_since fallback — spec
+            # section 5 — depends on it moving).
+            if reply_resp.status_code in [200, 201]:
+                created = reply_resp.json()
+                new_row = created[0] if isinstance(created, list) else created
+                requests.patch(
+                    f"{SUPABASE_URL}/rest/v1/support_tickets?id=eq.{ticket_id}",
+                    json={'updated_at': datetime.now(timezone.utc).isoformat()},
+                    headers=_get_headers()
+                )
+                enqueue_webhook('message.created', new_row.get('id'), {'ticket_id': str(ticket_id)})
         except Exception:
             traceback.print_exc()
 

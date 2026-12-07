@@ -56,6 +56,8 @@ from routes.guest_routes import guest_bp
 from routes.drip_campaign import drip_campaign_bp  # ✅ NEW
 from routes.employer_lead import employer_lead_bp  # ✅ NEW: Employer Network lead capture
 from routes.profile import profile_bp  # ✅ NEW: user profile (first/last/phone/skills)
+from routes.nexus_admin import nexus_admin_bp      # ✅ NEW: Application Nexus key management (admin-session protected)
+from routes.nexus_support import nexus_support_bp  # ✅ NEW: Application Nexus Support API (/support/v1/*, key protected)
 
 app = Flask(__name__)
 
@@ -145,6 +147,8 @@ app.register_blueprint(drip_campaign_bp)   # ✅ existing
 app.register_blueprint(employer_lead_bp)   # ✅ NEW: /api/employer-lead
 app.register_blueprint(profile_bp)         # ✅ NEW: /api/user/profile
 app.register_blueprint(blog_bp)            # ✅ NEW: /api/blog/*
+app.register_blueprint(nexus_admin_bp)     # ✅ NEW: /api/admin/nexus/keys, /revoke, /rotate, /audit-log
+app.register_blueprint(nexus_support_bp)   # ✅ NEW: /support/v1/* (Application Nexus)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -159,6 +163,7 @@ def _start_drip_scheduler():
         from apscheduler.schedulers.background import BackgroundScheduler
         from services.drip_scheduler import run_scheduler_tick
         from services.blogger_sync_service import sync_blogger_posts
+        from services.nexus_webhook_service import deliver_pending_webhooks
 
         scheduler = BackgroundScheduler(timezone="UTC")
         scheduler.add_job(
@@ -177,9 +182,22 @@ def _start_drip_scheduler():
             name="Blogger Blog Sync",
             replace_existing=True
         )
+        # ✅ NEW: delivers queued ticket.created / ticket.updated /
+        # message.created webhooks to the Application Nexus (spec section 5).
+        # Safe to run even before NEXUS_WEBHOOK_URL/SECRET are configured —
+        # it just finds nothing due and returns immediately.
+        scheduler.add_job(
+            func=deliver_pending_webhooks,
+            trigger="interval",
+            minutes=2,
+            id="nexus_webhook_delivery",
+            name="Application Nexus Webhook Delivery",
+            replace_existing=True
+        )
         scheduler.start()
         print("✅ Drip email scheduler started (runs every 30 minutes)")
         print("✅ Blogger sync scheduler started (runs every 6 hours)")
+        print("✅ Nexus webhook delivery scheduler started (runs every 2 minutes)")
         return scheduler
     except ImportError:
         print("⚠️ APScheduler not installed — drip scheduler disabled")
@@ -339,6 +357,8 @@ if __name__ == '__main__':
     print(f'👤 Guest Tracking:  /api/guest/*')
     print(f'📧 Drip Campaigns:  /api/drip/*')
     print(f'🏢 Employer Leads:  /api/employer-lead')
+    print(f'🔌 Nexus Support:   /support/v1/* (key-protected)')
+    print(f'🔑 Nexus Admin:     /api/admin/nexus/keys')
     print(f'⏰ Scheduler:       Every 30 min (Business hours only)')
     print('='*70 + "\n")
     app.run(host='0.0.0.0', port=port, debug=debug)
