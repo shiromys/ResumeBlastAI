@@ -180,6 +180,7 @@ def user_row_to_shape(row: dict, enrich: bool = True) -> dict:
 
     plan = None
     last_active_at = None
+    email_verified = False
 
     if enrich and user_id:
         try:
@@ -206,6 +207,24 @@ def user_row_to_shape(row: dict, enrich: bool = True) -> dict:
         except Exception:
             pass
 
+        # ✅ Nexus spec v3, section 4: User.email_verified — "True only if the
+        # user has confirmed this address." This app's own `users` table has
+        # no such column; real auth (and the real confirmation timestamp)
+        # lives in Supabase Auth, which the admin panel already reads via the
+        # same /auth/v1/admin/users/{id} endpoint (see admin.py's edit-user
+        # route). Deliberately only called here (enrich=True, single-user
+        # lookup), never on the list endpoint, to keep list calls fast.
+        try:
+            auth_resp = requests.get(
+                f"{SUPABASE_URL}/auth/v1/admin/users/{user_id}",
+                headers=_read_headers(),
+                timeout=8,
+            )
+            if auth_resp.status_code == 200:
+                email_verified = bool(auth_resp.json().get('email_confirmed_at'))
+        except Exception:
+            pass
+
     frontend_url = os.getenv('FRONTEND_URL', 'https://www.resumeblast.ai').rstrip('/')
     raw_account_status = row.get('account_status') or 'active'
 
@@ -218,6 +237,7 @@ def user_row_to_shape(row: dict, enrich: bool = True) -> dict:
         'created_at':     _iso(row.get('created_at')),
         'last_active_at': _iso(last_active_at),
         'admin_url':      f"{frontend_url}/admin",
+        'email_verified': email_verified,
     }
 
 

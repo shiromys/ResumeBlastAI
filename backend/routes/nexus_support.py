@@ -119,6 +119,28 @@ VALID_BILLING_EVENT_TYPES = {
     'refunded', 'plan_changed', 'subscription_cancelled',
 }
 
+# ✅ NEW (Nexus spec v3, section 9): this app's own, non-universal data
+# about a user — described once here and reused by both GET /manifest
+# (just the id/title/layout) and GET /users/{id}/sections (the id/title/
+# layout plus each section's actual data). Deliberately only surfaces
+# account/usage facts, never resume content or uploaded files (spec rule:
+# "describe the user's account, not content they created").
+NEXUS_SECTIONS = [
+    {'id': 'usage', 'title': 'Usage', 'layout': 'summary'},
+    {'id': 'campaigns', 'title': 'Blast Campaigns', 'layout': 'table'},
+]
+
+# blast_campaigns.status values actually used by this app (confirmed via
+# grep across payment_webhook.py, drip_scheduler.py, admin.py) mapped to
+# the spec's row-coloring enum. Anything unrecognized falls back to
+# 'info' rather than guessing.
+_CAMPAIGN_ROW_STATUS = {
+    'completed': 'ok',
+    'active': 'info',
+    'cancelled': 'warning',
+    'failed': 'error',
+}
+
 
 def _clamp_since(since: str) -> str:
     """Enforces the 12-month hard cap (spec section 7) by comparing actual
@@ -189,7 +211,64 @@ def health():
             # than the whole capability being false — the capability flag
             # just means "this app implements the actions endpoint".
             'actions': True,
+            # ✅ NEW (Nexus spec v3, section 3): GET /users/{id}/sections
+            # is implemented — see NEXUS_SECTIONS below and GET /manifest.
+            'sections': True,
         },
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# GET /status — spec v3 section 9, "Recommended" (not required). Also
+# intentionally NOT key-protected, same reasoning as /health: it's a
+# monitoring endpoint, not a data endpoint, and the spec's own example
+# shape carries no user or app-internal data to protect.
+#
+# This app has no outage-detection system of its own today, so rather than
+# fabricate a state it can't actually measure, this honestly reports
+# "operational" always — same as how /health has never done a deep
+# dependency check. If that changes (e.g. a real status page gets built),
+# `status_page_url` in GET /manifest is the place to point at it instead.
+# ─────────────────────────────────────────────────────────────────────────
+@nexus_support_bp.route('/status', methods=['GET'])
+def status():
+    return jsonify({
+        'state': 'operational',
+        'message': '',
+        'updated_at': datetime.now(timezone.utc).isoformat(),
+    }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# GET /manifest — spec v3 section 9 (new, required). Describes the app
+# itself so the Nexus can draw its UI generically, with no per-app
+# special-casing on the Nexus side.
+# ─────────────────────────────────────────────────────────────────────────
+@nexus_support_bp.route('/manifest', methods=['GET'])
+@require_nexus_key()
+def manifest():
+    frontend_url = os.getenv('FRONTEND_URL', 'https://www.resumeblast.ai').rstrip('/')
+    return jsonify({
+        'app_name': 'ResumeBlast.ai',
+        # Candidates upload a resume and ResumeBlast sends ("blasts") it to
+        # recruiters to help them get hired — closer to "hiring" than a
+        # generic "documents" tool.
+        'category': 'hiring',
+        'user_label': 'candidate',
+        'spec_version': '3',
+        'capabilities': {
+            'billing': True,
+            'activity': True,
+            'actions': True,
+            'sections': True,
+        },
+        'sections': [
+            {'id': s['id'], 'title': s['title'], 'layout': s['layout']}
+            for s in NEXUS_SECTIONS
+        ],
+        'ticket_categories': [],  # this app's ticket form has no category field today
+        'admin_url': f"{frontend_url}/admin",
+        'status_page_url': None,  # no public status page exists; GET /status covers this instead
     }), 200
 
 
@@ -752,6 +831,84 @@ def get_user_billing_events(user_id):
         if has_more:
             body['next_cursor'] = str(cursor + limit)
         return jsonify(body), 200
+
+    except Exception as e:
+        traceback.print_exc()
+        return _error('server_error', str(e), 500)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# GET /users/{id}/sections — NEW (Nexus spec v3, section 9). This app's own
+# data about the user, beyond the universal billing/activity shapes:
+# resume/campaign usage. No dedicated scope exists for this in the spec
+# (only support/billing:read/activity:read are defined), so this is gated
+# like every other basic account-data call — default scope 'support'.
+# ─────────────────────────────────────────────────────────────────────────
+@nexus_support_bp.route('/users/<user_id>/sections', methods=['GET'])
+@require_nexus_key()
+def get_user_sections(user_id):
+    try:
+        user_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/users?id=eq.{user_id}&select=id",
+            headers=_read_headers(),
+            timeout=8,
+        )
+        if user_resp.status_code not in (200, 206) or not user_resp.json():
+            return _error('not_found', f'User {user_id} not found', 404)
+
+        resumes_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/resumes?user_id=eq.{user_id}&select=id",
+            headers=_read_headers(),
+            timeout=8,
+        )
+        resumes_count = len(resumes_resp.json()) if resumes_resp.status_code in (200, 206) else 0
+
+        camp_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/blast_campaigns"
+            f"?user_id=eq.{user_id}&select=plan_name,status,created_at"
+            f"&order=created_at.desc&limit=50",
+            headers=_read_headers(),
+            timeout=8,
+        )
+        campaigns = camp_resp.json() if camp_resp.status_code in (200, 206) else []
+        completed_count = sum(1 for c in campaigns if (c.get('status') or '').lower() == 'completed')
+
+        usage_section = {
+            'id': 'usage',
+            'title': 'Usage',
+            'layout': 'summary',
+            'data': {
+                'items': [
+                    {'label': 'Resumes uploaded', 'value': str(resumes_count)},
+                    {'label': 'Blast campaigns', 'value': str(len(campaigns))},
+                    {'label': 'Campaigns completed', 'value': str(completed_count)},
+                ],
+            },
+        }
+
+        campaigns_section = {
+            'id': 'campaigns',
+            'title': 'Blast Campaigns',
+            'layout': 'table',
+            'data': {
+                'columns': [
+                    {'key': 'plan_name', 'label': 'Plan'},
+                    {'key': 'campaign_status', 'label': 'Status'},
+                    {'key': 'created_at', 'label': 'Started'},
+                ],
+                'rows': [
+                    {
+                        'plan_name': c.get('plan_name') or 'Campaign',
+                        'campaign_status': c.get('status') or 'unknown',
+                        'created_at': c.get('created_at'),
+                        'status': _CAMPAIGN_ROW_STATUS.get((c.get('status') or '').lower(), 'info'),
+                    }
+                    for c in campaigns
+                ],
+            },
+        }
+
+        return jsonify({'items': [usage_section, campaigns_section]}), 200
 
     except Exception as e:
         traceback.print_exc()
