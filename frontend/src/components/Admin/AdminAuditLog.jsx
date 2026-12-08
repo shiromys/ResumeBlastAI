@@ -11,8 +11,9 @@ import { adminFetch } from '../../services/adminApi'  // ✅ NEW: attaches the a
 //
 // Shows every state-changing action any admin has taken: delete_user,
 // refund_payment, maintenance_mode_toggle, ban_user/unban_user,
-// force_drip_wave, grant_admin_access/revoke_admin_access. Deliberately
-// does NOT show reads/views/exports — see backend/services/audit_log_service.py.
+// force_drip_wave, grant_admin_access/revoke_admin_access, and (✅ NEW)
+// nexus_key_created/revoked/rotated. Deliberately does NOT show
+// reads/views/exports — see backend/services/audit_log_service.py.
 const ACTION_LABELS = {
   delete_user: 'Deleted user',
   refund_payment: 'Refunded payment',
@@ -22,6 +23,9 @@ const ACTION_LABELS = {
   force_drip_wave: 'Forced drip wave',
   grant_admin_access: 'Granted admin access',
   revoke_admin_access: 'Revoked admin access',
+  nexus_key_created: 'Generated Nexus key',   // ✅ NEW
+  nexus_key_revoked: 'Revoked Nexus key',      // ✅ NEW
+  nexus_key_rotated: 'Rotated Nexus key',      // ✅ NEW
 }
 
 const ACTION_COLORS = {
@@ -33,6 +37,9 @@ const ACTION_COLORS = {
   force_drip_wave: { bg: '#DBEAFE', fg: '#1E40AF' },
   grant_admin_access: { bg: '#DCFCE7', fg: '#166534' },
   revoke_admin_access: { bg: '#FEE2E2', fg: '#991B1B' },
+  nexus_key_created: { bg: '#DCFCE7', fg: '#166534' },  // ✅ NEW
+  nexus_key_revoked: { bg: '#FEE2E2', fg: '#991B1B' },  // ✅ NEW
+  nexus_key_rotated: { bg: '#DBEAFE', fg: '#1E40AF' },  // ✅ NEW
 }
 
 function describeDetails(entry) {
@@ -44,6 +51,10 @@ function describeDetails(entry) {
   if (typeof d.enabled === 'boolean') parts.push(d.enabled ? 'turned ON' : 'turned OFF')
   if (d.amount != null) parts.push(`amount: ${d.amount}`)
   if (d.refund_id) parts.push(`refund: ${d.refund_id}`)
+  if (d.label) parts.push(`label: ${d.label}`)               // ✅ NEW: Nexus key actions
+  if (d.environment) parts.push(d.environment)                // ✅ NEW
+  if (d.old_key_prefix) parts.push(`was: ${d.old_key_prefix}`) // ✅ NEW: rotation only
+  if (d.scopes) parts.push(`scopes: ${(d.scopes || []).join(', ')}`) // ✅ NEW
   if (d.warning) parts.push(`⚠️ ${d.warning}`)
   return parts.join(' · ') || '—'
 }

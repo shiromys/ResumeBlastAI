@@ -403,7 +403,7 @@ function NexusIntegration() {
                     <th style={{ textAlign: 'left', padding: '6px' }}>Agent</th>
                     <th style={{ textAlign: 'left', padding: '6px' }}>Method</th>
                     <th style={{ textAlign: 'left', padding: '6px' }}>Path</th>
-                    <th style={{ textAlign: 'left', padding: '6px' }}>Status</th>
+                    <th style={{ textAlign: 'left', padding: '6px' }}>Result</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -411,10 +411,30 @@ function NexusIntegration() {
                     <tr key={e.id} style={{ borderTop: '1px solid #e5e7eb' }}>
                       <td style={{ padding: '6px' }}>{formatDate(e.created_at)}</td>
                       <td style={{ padding: '6px' }}>{e.key_label}</td>
-                      <td style={{ padding: '6px' }}>{e.nexus_agent}</td>
+                      <td style={{ padding: '6px' }}>{e.nexus_agent || '—'}</td>
                       <td style={{ padding: '6px' }}>{e.method}</td>
                       <td style={{ padding: '6px' }}><code>{e.path}</code></td>
-                      <td style={{ padding: '6px' }}>{e.status_code}</td>
+                      {/* ✅ NEW: e.failure_reason is only ever set for a call that
+                          was REJECTED before reaching the route (bad/missing key,
+                          missing X-Nexus-Agent, expired, wrong scope, IP blocked,
+                          rate-limited) — previously these left no row here at all. */}
+                      <td style={{ padding: '6px' }}>
+                        {e.failure_reason ? (
+                          <span style={{
+                            display: 'inline-block', fontSize: '12px', fontWeight: '600',
+                            padding: '2px 8px', borderRadius: '999px', background: '#FEE2E2', color: '#991B1B',
+                          }} title={`HTTP ${e.status_code}`}>
+                            {e.status_code} · {e.failure_reason.replaceAll('_', ' ')}
+                          </span>
+                        ) : (
+                          <span style={{
+                            display: 'inline-block', fontSize: '12px', fontWeight: '600',
+                            padding: '2px 8px', borderRadius: '999px', background: '#DCFCE7', color: '#166534',
+                          }}>
+                            {e.status_code}
+                          </span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

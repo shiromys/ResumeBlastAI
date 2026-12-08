@@ -141,7 +141,13 @@ def _touch_last_used(key_id: str):
         print(f"[NexusAuth] ⚠️ Failed to update last_used_at: {e}")
 
 
-def _log_audit(api_key_id, nexus_agent, method, path, status_code, ip_address):
+def _log_audit(api_key_id, nexus_agent, method, path, status_code, ip_address, failure_reason=None):
+    """failure_reason is left null for a normal, authenticated call that
+    reached the route handler. It's set to a short machine-readable code
+    (e.g. 'invalid_or_revoked_key', 'rate_limited') for a call that was
+    REJECTED before ever reaching the route — previously these left no
+    trail at all, which meant a brute-forced or misconfigured Nexus
+    integration was invisible in the audit log."""
     try:
         requests.post(
             f"{SUPABASE_URL}/rest/v1/nexus_audit_log",
@@ -152,6 +158,7 @@ def _log_audit(api_key_id, nexus_agent, method, path, status_code, ip_address):
                 'path': path,
                 'status_code': status_code,
                 'ip_address': ip_address,
+                'failure_reason': failure_reason,
             },
             headers=_service_headers(),
             timeout=5,
@@ -206,18 +213,29 @@ def require_nexus_key(scope='support'):
         def wrapper(*args, **kwargs):
             auth_header = request.headers.get('Authorization', '')
             if not auth_header.startswith('Bearer '):
+                _log_audit(None, request.headers.get('X-Nexus-Agent', '').strip() or None,
+                            request.method, request.path, 401, _client_ip(),
+                            failure_reason='missing_auth_header')
                 return _error('unauthorized', 'Missing or malformed Authorization header. Expected: Bearer <key>', 401)
 
             raw_key = auth_header[len('Bearer '):].strip()
             if not raw_key:
+                _log_audit(None, request.headers.get('X-Nexus-Agent', '').strip() or None,
+                            request.method, request.path, 401, _client_ip(),
+                            failure_reason='empty_bearer_key')
                 return _error('unauthorized', 'Empty bearer key', 401)
 
             nexus_agent = request.headers.get('X-Nexus-Agent', '').strip()
             if not nexus_agent:
+                _log_audit(None, None, request.method, request.path, 400, _client_ip(),
+                            failure_reason='missing_nexus_agent_header')
                 return _error('bad_request', 'X-Nexus-Agent header is required on every request', 400)
 
             key_row = _lookup_key_row(_hash_key(raw_key))
             if not key_row or key_row.get('status') != 'active':
+                _log_audit(key_row['id'] if key_row else None, nexus_agent,
+                            request.method, request.path, 401, _client_ip(),
+                            failure_reason='invalid_or_revoked_key')
                 return _error('unauthorized', 'Invalid or revoked API key', 401)
 
             expires_at = key_row.get('expires_at')
@@ -225,11 +243,15 @@ def require_nexus_key(scope='support'):
                 try:
                     exp = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
                     if exp < datetime.now(timezone.utc):
+                        _log_audit(key_row['id'], nexus_agent, request.method, request.path,
+                                    401, _client_ip(), failure_reason='key_expired')
                         return _error('unauthorized', 'API key has expired — please rotate it', 401)
                 except Exception:
                     pass  # malformed timestamp shouldn't hard-fail auth
 
             if scope not in (key_row.get('scopes') or []):
+                _log_audit(key_row['id'], nexus_agent, request.method, request.path,
+                            403, _client_ip(), failure_reason='invalid_scope')
                 return _error('forbidden', f"This key is not scoped for '{scope}'", 403)
 
             # Optional IP allowlist — only enforced if explicitly configured.
@@ -237,10 +259,14 @@ def require_nexus_key(scope='support'):
             if allowlist:
                 allowed_ips = {ip.strip() for ip in allowlist.split(',') if ip.strip()}
                 if _client_ip() not in allowed_ips:
+                    _log_audit(key_row['id'], nexus_agent, request.method, request.path,
+                                403, _client_ip(), failure_reason='ip_not_allowlisted')
                     return _error('forbidden', 'Caller IP is not on the allowlist', 403)
 
             ok, retry_after = _check_rate_limit(key_row['id'])
             if not ok:
+                _log_audit(key_row['id'], nexus_agent, request.method, request.path,
+                            429, _client_ip(), failure_reason='rate_limited')
                 resp = _error('rate_limited', 'Too many requests', 429)
                 resp[0].headers['Retry-After'] = str(retry_after)
                 return resp

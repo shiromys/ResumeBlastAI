@@ -19,6 +19,7 @@ import requests
 from flask import Blueprint, request, jsonify, g
 
 from services.nexus_auth import require_admin_session, generate_key
+from services.audit_log_service import log_admin_action  # ✅ NEW: key create/revoke/rotate now show in the main Admin Audit Log tab
 
 nexus_admin_bp = Blueprint('nexus_admin', __name__, url_prefix='/api/admin/nexus')
 
@@ -103,6 +104,12 @@ def create_key():
             created_by=g.admin_email,
         )
 
+        log_admin_action(
+            g.admin_email, 'nexus_key_created',
+            target=row.get('key_prefix'),
+            details={'label': label, 'environment': environment, 'scopes': scopes},
+        )
+
         return jsonify({
             'success': True,
             'key': full_key,  # shown ONCE — the frontend must warn the admin to copy it now
@@ -131,6 +138,18 @@ def revoke_key(key_id):
         )
         if resp.status_code not in (200, 201, 204):
             return jsonify({'success': False, 'error': resp.text[:300]}), 500
+
+        # _headers() sends Prefer: return=representation, so a successful
+        # PATCH already hands back the updated row — no extra round trip
+        # needed just to get a label/prefix for the audit entry.
+        updated = resp.json() if resp.text else []
+        revoked_row = updated[0] if isinstance(updated, list) and updated else {}
+        log_admin_action(
+            g.admin_email, 'nexus_key_revoked',
+            target=revoked_row.get('key_prefix'),
+            details={'label': revoked_row.get('label'), 'environment': revoked_row.get('environment')},
+        )
+
         return jsonify({'success': True}), 200
     except Exception as e:
         traceback.print_exc()
@@ -173,6 +192,16 @@ def rotate_key(key_id):
             },
             headers=_headers(),
             timeout=10,
+        )
+
+        log_admin_action(
+            g.admin_email, 'nexus_key_rotated',
+            target=new_row.get('key_prefix'),
+            details={
+                'label': old_row.get('label'),
+                'environment': old_row.get('environment'),
+                'old_key_prefix': old_row.get('key_prefix'),
+            },
         )
 
         return jsonify({
