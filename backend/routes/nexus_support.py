@@ -12,7 +12,7 @@
 
 import os
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 from flask import Blueprint, request, jsonify, g
@@ -32,6 +32,109 @@ VALID_MESSAGE_TYPES = {'reply', 'note'}
 
 MAX_PAGE_SIZE = 100
 DEFAULT_PAGE_SIZE = 50
+
+# ✅ NEW (Nexus spec v2): section 7 — "return at most the last 12 months"
+# for both billing and activity history. Applied as a hard cap even when
+# the caller sends no `since` at all, not just an optional filter.
+HISTORY_MAX_LOOKBACK_DAYS = 365
+
+# ✅ NEW (Nexus spec v2, section 4): maps this app's real user_activity
+# event_type values (confirmed against the live table — see note below)
+# to the spec's required `type` enum plus a human-readable summary.
+# Unknown/future event_types fall back to ('other', <event_type>) rather
+# than erroring, so a new event type this app starts logging later never
+# breaks the Nexus call — it just shows up as "other" until this map is
+# updated.
+VALID_ACTIVITY_TYPES = {
+    'signup', 'sign_in', 'sign_in_failed', 'action', 'error',
+    'plan_change', 'payment', 'ticket', 'other',
+}
+_ACTIVITY_TYPE_MAP = {
+    'signup':                 ('signup', 'Signed up'),
+    'login':                  ('sign_in', 'Logged in'),
+    'resume_upload':          ('action', 'Uploaded a resume'),
+    'resume_analysis':        ('action', 'Ran resume analysis'),
+    'blast_initiated':        ('action', 'Started a blast campaign'),
+    'blast_completed':        ('action', 'Blast campaign completed'),
+    'blast_failed':           ('error', 'Blast campaign failed'),
+    'payment_initiated':      ('payment', 'Started checkout'),
+    'payment_completed':      ('payment', 'Payment completed'),
+    'payment_failed':         ('payment', 'Payment failed'),
+    'payment_success_viewed': ('other', 'Viewed payment success confirmation'),
+    'payment_success_ui':     ('other', 'Viewed payment success confirmation'),
+}
+_ACTIVITY_OUTCOME_SUCCESS = {'signup', 'login', 'resume_upload', 'resume_analysis', 'blast_completed', 'payment_completed'}
+
+
+def _activity_outcome(event_type):
+    if 'failed' in event_type:
+        return 'failed'
+    if event_type in _ACTIVITY_OUTCOME_SUCCESS:
+        return 'success'
+    return None
+
+
+def _activity_area(event_type):
+    if event_type.startswith('blast'):
+        return 'campaign'
+    if event_type.startswith('payment'):
+        return 'billing'
+    if event_type in ('resume_upload', 'resume_analysis'):
+        return 'resume'
+    return None
+
+
+def _activity_row_to_shape(row):
+    event_type = row.get('event_type') or ''
+    spec_type, summary = _ACTIVITY_TYPE_MAP.get(event_type, ('other', event_type.replace('_', ' ').capitalize() or 'Activity'))
+    return {
+        'id': str(row.get('id')) if row.get('id') is not None else None,
+        'type': spec_type,
+        'occurred_at': row.get('event_timestamp'),  # Supabase already returns ISO 8601 UTC
+        'summary': summary,
+        'area': _activity_area(event_type),
+        'outcome': _activity_outcome(event_type),
+        # Not tracked in this app's user_activity table today (confirmed by
+        # sampling live data) — left null rather than fabricated. Spec marks
+        # both fields optional for exactly this case.
+        'device': None,
+        'country': None,
+    }
+
+
+# ✅ NEW (Nexus spec v2, section 4): this app has no payment-failure-reason
+# column anywhere (confirmed — payments only stores status/amount/currency/
+# plan_name, no decline_code), so failure_reason is always left null rather
+# than guessing at a value Stripe never actually told this app.
+_BILLING_STATUS_MAP = {
+    'completed': ('payment_succeeded', 'paid'),
+    'refunded':  ('refunded', 'refunded'),
+    'failed':    ('payment_failed', 'failed'),
+    'error':     ('payment_failed', 'failed'),
+    'canceled':  ('payment_failed', 'failed'),
+    'cancelled': ('payment_failed', 'failed'),
+}
+VALID_BILLING_EVENT_TYPES = {
+    'invoice_created', 'payment_succeeded', 'payment_failed',
+    'refunded', 'plan_changed', 'subscription_cancelled',
+}
+
+
+def _clamp_since(since: str) -> str:
+    """Enforces the 12-month hard cap (spec section 7) by comparing actual
+    parsed datetimes, not raw strings — two equally-valid ISO 8601 values
+    (trailing 'Z' vs '+00:00', with/without microseconds) don't always sort
+    the same way as plain strings, so this parses both sides before
+    deciding which is more restrictive."""
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=HISTORY_MAX_LOOKBACK_DAYS)
+    if since:
+        try:
+            since_dt = datetime.fromisoformat(since.replace('Z', '+00:00'))
+            if since_dt > cutoff_dt:
+                return since
+        except ValueError:
+            pass  # malformed `since` — fall through to the cutoff
+    return cutoff_dt.isoformat()
 
 
 def _headers():
@@ -72,7 +175,22 @@ def _get_ticket_row(ticket_id):
 # ─────────────────────────────────────────────────────────────────────────
 @nexus_support_bp.route('/health', methods=['GET'])
 def health():
-    return jsonify({'status': 'ok', 'time': datetime.now(timezone.utc).isoformat()}), 200
+    return jsonify({
+        'status': 'ok',
+        'time': datetime.now(timezone.utc).isoformat(),
+        # ✅ NEW (Nexus spec v2, section 3): which optional parts this app
+        # offers, so the Nexus shows/hides the billing and activity
+        # sections per app instead of guessing or hard-coding per-app rules.
+        'capabilities': {
+            'billing': True,
+            'activity': True,
+            # send_password_reset works; resend_verification deliberately
+            # 501s per-call (see POST /users/{id}/actions below) rather
+            # than the whole capability being false — the capability flag
+            # just means "this app implements the actions endpoint".
+            'actions': True,
+        },
+    }), 200
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -434,32 +552,206 @@ def user_actions(user_id):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# OPTIONAL: GET /users/{id}/activity
+# GET /users/{id}/activity — REQUIRED as of Nexus spec v2 (was optional).
+# Shape rewritten to match spec section 4 exactly (id/type/occurred_at/
+# summary/area/outcome/device/country), with since/until/type filters,
+# cursor pagination, and the 12-month lookback cap (section 7). Scoped to
+# activity:read, not support — an admin can issue a key limited to just
+# this + billing without granting ticket access, per section 2.
 # ─────────────────────────────────────────────────────────────────────────
 @nexus_support_bp.route('/users/<user_id>/activity', methods=['GET'])
-@require_nexus_key()
+@require_nexus_key(scope='activity:read')
 def user_activity(user_id):
     try:
-        limit = min(int(request.args.get('limit', 50) or 50), 200)
+        user_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/users?id=eq.{user_id}&select=id",
+            headers=_read_headers(),
+            timeout=8,
+        )
+        if user_resp.status_code not in (200, 206) or not user_resp.json():
+            return _error('not_found', f'User {user_id} not found', 404)
+
+        since = request.args.get('since')
+        until = request.args.get('until')
+        req_type = request.args.get('type')
+        limit = min(int(request.args.get('limit', DEFAULT_PAGE_SIZE) or DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE)
+        cursor = int(request.args.get('cursor', 0) or 0)
+
+        if req_type and req_type not in VALID_ACTIVITY_TYPES:
+            return _error('bad_request', f"type must be one of {sorted(VALID_ACTIVITY_TYPES)}", 400)
+
+        effective_since = _clamp_since(since)
+
+        filters = [f"user_id=eq.{user_id}", f"event_timestamp=gte.{effective_since}"]
+        if until:
+            filters.append(f"event_timestamp=lte.{until}")
+        if req_type:
+            # One spec `type` can map from several real event_type values
+            # (e.g. type=payment covers payment_initiated/completed/failed) —
+            # translate it to the matching event_type set before filtering.
+            matching = [k for k, (t, _) in _ACTIVITY_TYPE_MAP.items() if t == req_type]
+            if not matching:
+                return jsonify({'items': []}), 200
+            filters.append(f"event_type=in.({','.join(matching)})")
+
         resp = requests.get(
-            f"{SUPABASE_URL}/rest/v1/user_activity"
-            f"?user_id=eq.{user_id}&select=event_type,event_timestamp,metadata"
-            f"&order=event_timestamp.desc&limit={limit}",
+            f"{SUPABASE_URL}/rest/v1/user_activity?select=id,event_type,event_timestamp,metadata"
+            f"&order=event_timestamp.desc&limit={limit + 1}&offset={cursor}&{'&'.join(filters)}",
             headers=_read_headers(),
             timeout=10,
         )
         if resp.status_code not in (200, 206):
             return _error('server_error', f'Database read failed: {resp.text[:200]}', 500)
 
-        items = [
-            {
-                'event_type': r.get('event_type'),
-                'timestamp': r.get('event_timestamp'),
-                'metadata': r.get('metadata') or {},
-            }
-            for r in resp.json()
-        ]
-        return jsonify({'items': items}), 200
+        rows = resp.json()
+        has_more = len(rows) > limit
+        items = [_activity_row_to_shape(r) for r in rows[:limit]]
+
+        body = {'items': items}
+        if has_more:
+            body['next_cursor'] = str(cursor + limit)
+        return jsonify(body), 200
+
+    except Exception as e:
+        traceback.print_exc()
+        return _error('server_error', str(e), 500)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# GET /users/{id}/billing — NEW (Nexus spec v2, section 3). Scoped to
+# billing:read. ResumeBlast.ai sells one-time campaign purchases, not
+# recurring subscriptions, so there is no renewal date or running
+# balance — plan_status "none" and billing_period "one_time" are both
+# explicitly valid spec values for exactly this case (confirmed with the
+# product owner before building this).
+# ─────────────────────────────────────────────────────────────────────────
+@nexus_support_bp.route('/users/<user_id>/billing', methods=['GET'])
+@require_nexus_key(scope='billing:read')
+def get_user_billing(user_id):
+    try:
+        user_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/users?id=eq.{user_id}&select=id",
+            headers=_read_headers(),
+            timeout=8,
+        )
+        if user_resp.status_code not in (200, 206) or not user_resp.json():
+            return _error('not_found', f'User {user_id} not found', 404)
+
+        plan = None
+        camp_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/blast_campaigns"
+            f"?user_id=eq.{user_id}&select=plan_name&order=created_at.desc&limit=1",
+            headers=_read_headers(),
+            timeout=8,
+        )
+        if camp_resp.status_code in (200, 206) and camp_resp.json():
+            plan = camp_resp.json()[0].get('plan_name')
+
+        currency = 'usd'
+        has_payment = False
+        pay_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/payments"
+            f"?user_id=eq.{user_id}&status=eq.completed&select=currency"
+            f"&order=completed_at.desc&limit=1",
+            headers=_read_headers(),
+            timeout=8,
+        )
+        if pay_resp.status_code in (200, 206) and pay_resp.json():
+            has_payment = True
+            currency = (pay_resp.json()[0].get('currency') or 'usd').lower()
+
+        frontend_url = os.getenv('FRONTEND_URL', 'https://www.resumeblast.ai').rstrip('/')
+
+        return jsonify({
+            'user_id': str(user_id),
+            'plan': plan or 'free',
+            'plan_status': 'none',
+            'billing_period': 'one_time',
+            'next_renewal_at': None,
+            'current_period_end': None,
+            'amount_due': '0.00',
+            'currency': currency,
+            'payment_method_type': 'card' if has_payment else 'none',
+            'billing_admin_url': f"{frontend_url}/admin",
+        }), 200
+
+    except Exception as e:
+        traceback.print_exc()
+        return _error('server_error', str(e), 500)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# GET /users/{id}/billing/events — NEW (Nexus spec v2, section 3). Scoped
+# to billing:read. Sourced from the existing `payments` table — one row
+# per campaign purchase attempt. 'initiated' (never-completed checkout)
+# rows are intentionally skipped: spec section 4 says "return only events
+# that help support answer a question," and an abandoned checkout isn't
+# a billing event worth surfacing.
+# ─────────────────────────────────────────────────────────────────────────
+@nexus_support_bp.route('/users/<user_id>/billing/events', methods=['GET'])
+@require_nexus_key(scope='billing:read')
+def get_user_billing_events(user_id):
+    try:
+        user_resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/users?id=eq.{user_id}&select=id",
+            headers=_read_headers(),
+            timeout=8,
+        )
+        if user_resp.status_code not in (200, 206) or not user_resp.json():
+            return _error('not_found', f'User {user_id} not found', 404)
+
+        since = request.args.get('since')
+        until = request.args.get('until')
+        req_type = request.args.get('type')
+        limit = min(int(request.args.get('limit', DEFAULT_PAGE_SIZE) or DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE)
+        cursor = int(request.args.get('cursor', 0) or 0)
+
+        if req_type and req_type not in VALID_BILLING_EVENT_TYPES:
+            return _error('bad_request', f"type must be one of {sorted(VALID_BILLING_EVENT_TYPES)}", 400)
+
+        effective_since = _clamp_since(since)
+
+        filters = [f"user_id=eq.{user_id}", f"completed_at=gte.{effective_since}"]
+        if until:
+            filters.append(f"completed_at=lte.{until}")
+
+        resp = requests.get(
+            f"{SUPABASE_URL}/rest/v1/payments?select=*&order=completed_at.desc.nullslast"
+            f"&limit={limit + 1}&offset={cursor}&{'&'.join(filters)}",
+            headers=_read_headers(),
+            timeout=10,
+        )
+        if resp.status_code not in (200, 206):
+            return _error('server_error', f'Database read failed: {resp.text[:200]}', 500)
+
+        rows = resp.json()
+        has_more = len(rows) > limit
+        items = []
+        for r in rows[:limit]:
+            mapped = _BILLING_STATUS_MAP.get((r.get('status') or '').lower())
+            if not mapped:
+                continue  # e.g. 'initiated' — not a real billing event yet
+            spec_type, spec_status = mapped
+            if req_type and spec_type != req_type:
+                continue
+            amount_cents = r.get('refund_amount') if spec_type == 'refunded' else r.get('amount')
+            plan_name = r.get('plan_name') or 'Campaign'
+            items.append({
+                'id': str(r.get('id')),
+                'type': spec_type,
+                'occurred_at': r.get('completed_at') or r.get('initiated_at'),
+                'amount': f"{(amount_cents or 0) / 100:.2f}",
+                'currency': (r.get('currency') or 'usd').lower(),
+                'status': spec_status,
+                'invoice_number': None,  # this app doesn't mint invoice numbers
+                'description': f"{plan_name} plan, one-time" + (' (refunded)' if spec_type == 'refunded' else ''),
+                'failure_reason': None,  # Stripe decline reason isn't captured anywhere in this app today
+            })
+
+        body = {'items': items}
+        if has_more:
+            body['next_cursor'] = str(cursor + limit)
+        return jsonify(body), 200
 
     except Exception as e:
         traceback.print_exc()

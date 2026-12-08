@@ -13,6 +13,18 @@ import { supabase } from '../../lib/supabase'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 
+// ✅ NEW (Nexus spec v2, section 2): three permission scopes instead of
+// just one. support = tickets/messages/users/replies/status (the
+// original, still the default). billing:read and activity:read are new,
+// read-only, and each may be granted on their own — the spec recommends
+// a separate read-only key for billing/activity over one key holding all
+// three, so the admin can choose either way.
+const SCOPE_OPTIONS = [
+  { value: 'support', label: 'Support', hint: 'tickets, messages, users, replies, status changes' },
+  { value: 'billing:read', label: 'Billing (read-only)', hint: 'billing summary + payment history' },
+  { value: 'activity:read', label: 'Activity (read-only)', hint: 'user activity timeline' },
+]
+
 function NexusIntegration() {
   const [keys, setKeys] = useState([])
   const [loading, setLoading] = useState(true)
@@ -21,6 +33,7 @@ function NexusIntegration() {
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [label, setLabel] = useState('')
   const [environment, setEnvironment] = useState('staging')
+  const [scopes, setScopes] = useState(['support']) // ✅ NEW: which scopes a newly-generated key gets
   const [creating, setCreating] = useState(false)
 
   // The one-time plaintext key — shown once right after generate/rotate,
@@ -29,6 +42,11 @@ function NexusIntegration() {
 
   const [actioningId, setActioningId] = useState(null)
   const [confirmDialog, setConfirmDialog] = useState(null) // { type: 'revoke'|'rotate', keyRow }
+  const [rotateScopes, setRotateScopes] = useState([]) // ✅ NEW: editable scopes shown in the rotate dialog
+
+  const toggleScope = (setter, current, value) => {
+    setter(current.includes(value) ? current.filter((s) => s !== value) : [...current, value])
+  }
 
   const [showAuditLog, setShowAuditLog] = useState(false)
   const [auditEntries, setAuditEntries] = useState([])
@@ -69,12 +87,13 @@ function NexusIntegration() {
   const handleCreate = async (e) => {
     e.preventDefault()
     if (!label.trim()) return
+    if (scopes.length === 0) { setError('Select at least one scope.'); return }
     setCreating(true)
     setError(null)
     try {
       const res = await authedFetch('/api/admin/nexus/keys', {
         method: 'POST',
-        body: JSON.stringify({ label: label.trim(), environment })
+        body: JSON.stringify({ label: label.trim(), environment, scopes })
       })
       const data = await res.json()
       if (!res.ok || !data.success) throw new Error(data.error || 'Failed to generate key')
@@ -82,6 +101,7 @@ function NexusIntegration() {
       setRevealedKey({ key: data.key, details: data.details })
       setShowCreateForm(false)
       setLabel('')
+      setScopes(['support'])
       await loadKeys()
     } catch (err) {
       console.error('❌ Error generating key:', err)
@@ -91,12 +111,15 @@ function NexusIntegration() {
     }
   }
 
-  const handleRotate = async (keyRow) => {
+  const handleRotate = async (keyRow, newScopes) => {
     setActioningId(keyRow.id)
     setConfirmDialog(null)
     setError(null)
     try {
-      const res = await authedFetch(`/api/admin/nexus/keys/${keyRow.id}/rotate`, { method: 'POST' })
+      const res = await authedFetch(`/api/admin/nexus/keys/${keyRow.id}/rotate`, {
+        method: 'POST',
+        body: JSON.stringify({ scopes: newScopes })
+      })
       const data = await res.json()
       if (!res.ok || !data.success) throw new Error(data.error || 'Failed to rotate key')
       setRevealedKey({ key: data.key, details: data.details })
@@ -274,9 +297,37 @@ function NexusIntegration() {
               </button>
             </div>
           </div>
-          <p style={{ fontSize: '12px', color: '#94a3b8', marginTop: '10px', marginBottom: 0 }}>
-            New keys are scoped to <code>support</code> only and expire in 90 days (the rotation
-            period the Nexus spec recommends) — rotate before then using the button on the key's row.
+
+          {/* ✅ NEW (Nexus spec v2, section 2): pick which scopes this key
+              gets, instead of every key silently getting 'support' only.
+              The spec recommends a SEPARATE read-only key for billing and
+              activity over one key holding all three — this lets an admin
+              do either. */}
+          <div style={{ marginTop: '16px' }}>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#64748b', marginBottom: '8px' }}>
+              SCOPES
+            </label>
+            <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
+              {SCOPE_OPTIONS.map((opt) => (
+                <label key={opt.value} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={scopes.includes(opt.value)}
+                    onChange={() => toggleScope(setScopes, scopes, opt.value)}
+                    style={{ marginTop: '3px' }}
+                  />
+                  <span>
+                    <strong>{opt.label}</strong>
+                    <div style={{ color: '#94a3b8', fontSize: '12px' }}>{opt.hint}</div>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <p style={{ fontSize: '12px', color: '#94a3b8', marginTop: '14px', marginBottom: 0 }}>
+            Keys expire in 90 days (the rotation period the Nexus spec recommends) — rotate before
+            then using the button on the key's row.
           </p>
         </form>
       )}
@@ -323,7 +374,7 @@ function NexusIntegration() {
                         className="btn-outline"
                         style={{ fontSize: '12px', padding: '6px 10px' }}
                         disabled={actioningId === k.id}
-                        onClick={() => setConfirmDialog({ type: 'rotate', keyRow: k })}
+                        onClick={() => { setRotateScopes(k.scopes || ['support']); setConfirmDialog({ type: 'rotate', keyRow: k }) }}
                       >
                         🔄 Rotate
                       </button>
@@ -351,7 +402,7 @@ function NexusIntegration() {
           background: 'rgba(0,0,0,0.5)', zIndex: 10000,
           display: 'flex', alignItems: 'center', justifyContent: 'center'
         }}>
-          <div style={{ background: 'white', borderRadius: '12px', padding: '28px', maxWidth: '420px' }}>
+          <div style={{ background: 'white', borderRadius: '12px', padding: '28px', maxWidth: '440px' }}>
             <h3 style={{ marginTop: 0 }}>
               {confirmDialog.type === 'revoke' ? 'Revoke this key?' : 'Rotate this key?'}
             </h3>
@@ -361,12 +412,38 @@ function NexusIntegration() {
                 : <>A new key replaces "{confirmDialog.keyRow.label}" ({confirmDialog.keyRow.key_prefix}). The old key is revoked immediately once the new one is issued — update the Nexus team with the new value right away.</>
               }
             </p>
+
+            {/* ✅ NEW: rotate no longer silently copies the old scopes
+                forward — this is where an admin can add billing:read /
+                activity:read to an older support-only key, or trim scopes
+                down, right as part of rotating it. */}
+            {confirmDialog.type === 'rotate' && (
+              <div style={{ marginTop: '14px', marginBottom: '4px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#64748b', marginBottom: '8px' }}>
+                  SCOPES FOR THE NEW KEY
+                </label>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {SCOPE_OPTIONS.map((opt) => (
+                    <label key={opt.value} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={rotateScopes.includes(opt.value)}
+                        onChange={() => toggleScope(setRotateScopes, rotateScopes, opt.value)}
+                      />
+                      {opt.label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '20px' }}>
               <button className="btn-outline" onClick={() => setConfirmDialog(null)}>Cancel</button>
               <button
                 className="btn-primary"
                 style={confirmDialog.type === 'revoke' ? { background: '#dc2626' } : {}}
-                onClick={() => confirmDialog.type === 'revoke' ? handleRevoke(confirmDialog.keyRow) : handleRotate(confirmDialog.keyRow)}
+                disabled={confirmDialog.type === 'rotate' && rotateScopes.length === 0}
+                onClick={() => confirmDialog.type === 'revoke' ? handleRevoke(confirmDialog.keyRow) : handleRotate(confirmDialog.keyRow, rotateScopes)}
               >
                 {confirmDialog.type === 'revoke' ? 'Yes, Revoke' : 'Yes, Rotate'}
               </button>
