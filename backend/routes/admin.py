@@ -979,6 +979,9 @@ def delete_user():
         log_admin_action(requester['email'], 'delete_user', target=data.get('email'),
                           details={'user_id': data.get('user_id'), 'reason': data.get('reason', 'Admin deletion')},
                           admin_role=requester.get('role'))
+        # ✅ Application Nexus spec §7: apps must tell the Nexus about user
+        # deletions (GDPR/CCPA requests) via a user.deleted webhook.
+        enqueue_webhook('user.deleted', data.get('user_id') or data.get('email'), {'email': data.get('email')})
         return jsonify({'success': True, 'message': f"User {data.get('email')} deleted", 'details': result}), 200
     except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
 
