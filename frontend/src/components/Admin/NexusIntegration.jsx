@@ -206,7 +206,10 @@ function NexusIntegration() {
             display: 'flex', alignItems: 'center', gap: '10px', background: '#111827',
             borderRadius: '8px', padding: '12px 16px'
           }}>
-            <code style={{ color: '#4ade80', fontSize: '13px', wordBreak: 'break-all', flex: 1 }}>
+            <code style={{
+              color: '#4ade80', fontSize: '13px', flex: 1, minWidth: 0,
+              whiteSpace: 'nowrap', overflowX: 'auto', display: 'block'
+            }}>
               {revealedKey.key}
             </code>
             <button className="btn-primary" style={{ flexShrink: 0 }} onClick={() => copyToClipboard(revealedKey.key)}>
