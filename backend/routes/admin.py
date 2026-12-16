@@ -2572,6 +2572,93 @@ def reject_app_registered_recruiter(recruiter_id):
         return jsonify({"success": False, "error": str(e)}), 500
 
 # =========================================================
+# 5b. RECRUITER CAMPAIGN CONFIRMATION LINKS
+#     Admin-only pieces behind the standalone, email-only confirmation page
+#     at /recruiter/confirm/<token>. The public GET/POST that the page
+#     itself calls live in routes/recruiter_campaign.py instead — these two
+#     routes are here specifically so they inherit this blueprint's existing
+#     _require_admin_auth before_request gate above.
+# =========================================================
+
+@admin_bp.route('/api/admin/recruiter-campaign/seed', methods=['POST'])
+def seed_recruiter_campaign_links():
+    """
+    Body: { "emails": ["a@x.com", ...], "batch_label": "optional, e.g. 2026-12-batch1" }
+    Returns the ready-to-send confirm links — does not send any email itself,
+    that's a separate step once the sending platform is decided.
+    """
+    try:
+        data = request.json or {}
+        emails = data.get('emails') or []
+        batch_label = (data.get('batch_label') or '').strip() or None
+        base_url = (os.getenv('RECRUITER_CONFIRM_BASE_URL')
+                    or 'https://www.resumeblast.ai/recruiter/confirm')
+
+        emails = [e.strip().lower() for e in emails if e and e.strip()]
+        if not emails:
+            return jsonify({'success': False, 'error': 'emails is required and must be a non-empty list'}), 400
+
+        rows = []
+        for email in emails:
+            rows.append({
+                'email': email,
+                'token': secrets.token_urlsafe(24),
+                'batch_label': batch_label,
+                'created_at': datetime.now(timezone.utc).isoformat(),
+            })
+
+        created = []
+        CHUNK = 500
+        for i in range(0, len(rows), CHUNK):
+            chunk = rows[i:i + CHUNK]
+            res = requests.post(
+                f"{SUPABASE_URL}/rest/v1/recruiter_campaign_links",
+                json=chunk,
+                headers=_get_headers(),
+            )
+            if res.status_code not in (200, 201):
+                return jsonify({'success': False, 'error': f'Insert failed: {res.text}'}), 500
+            created.extend(res.json())
+
+        links = [{'email': r['email'], 'token': r['token'], 'link': f"{base_url}/{r['token']}"} for r in created]
+        return jsonify({'success': True, 'count': len(links), 'links': links}), 200
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@admin_bp.route('/api/admin/recruiter-campaign/status', methods=['GET'])
+def recruiter_campaign_status():
+    """Optional ?batch_label=... — counts seeded/clicked/submitted so you can see who clicked but never submitted."""
+    try:
+        batch_label = request.args.get('batch_label')
+        url = f"{SUPABASE_URL}/rest/v1/recruiter_campaign_links?select=email,clicked_at,submitted_at,batch_label"
+        if batch_label:
+            url += f"&batch_label=eq.{batch_label}"
+
+        res = requests.get(url, headers=_read_headers())
+        if res.status_code not in (200, 206):
+            return jsonify({'success': False, 'error': res.text}), 500
+
+        rows = res.json()
+        seeded = len(rows)
+        clicked = sum(1 for r in rows if r.get('clicked_at'))
+        submitted = sum(1 for r in rows if r.get('submitted_at'))
+
+        return jsonify({
+            'success': True,
+            'seeded': seeded,
+            'clicked': clicked,
+            'submitted': submitted,
+            'clicked_not_submitted': clicked - submitted,
+            'never_clicked': seeded - clicked,
+        }), 200
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# =========================================================
 # PROFILE MANAGEMENT (admin safety net)
 # =========================================================
 def _classify_user_type(user_id, paid_user_ids, resume_user_ids, email=None, paid_emails=None):
@@ -2958,4 +3045,3 @@ def admin_audit_log_route():
     except Exception as e:
         traceback.print_exc()
         return jsonify({'success': False, 'error': str(e)}), 500
-        

@@ -59,6 +59,7 @@ from routes.profile import profile_bp  # ✅ NEW: user profile (first/last/phone
 from routes.maintenance import maintenance_bp  # ✅ NEW: public GET /api/maintenance-status
 from routes.nexus_admin import nexus_admin_bp      # ✅ NEW: Application Nexus key management (admin-session protected)
 from routes.nexus_support import nexus_support_bp  # ✅ NEW: Application Nexus Support API (/support/v1/*, key protected)
+from routes.recruiter_campaign import recruiter_campaign_bp  # ✅ NEW: public GET/POST behind /recruiter/confirm/<token>
 
 app = Flask(__name__)
 
@@ -151,6 +152,7 @@ app.register_blueprint(blog_bp)            # ✅ NEW: /api/blog/*
 app.register_blueprint(maintenance_bp)     # ✅ NEW: /api/maintenance-status (public)
 app.register_blueprint(nexus_admin_bp)     # ✅ NEW: /api/admin/nexus/keys, /revoke, /rotate, /audit-log
 app.register_blueprint(nexus_support_bp)   # ✅ NEW: /support/v1/* (Application Nexus)
+app.register_blueprint(recruiter_campaign_bp)  # ✅ NEW: /api/recruiter-campaign/confirm/<token>
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -277,6 +279,7 @@ Disallow: /dashboard
 Disallow: /workbench
 Disallow: /admin
 Disallow: /api
+Disallow: /recruiter/confirm
 
 Sitemap: https://www.resumeblast.ai/sitemap.xml"""
     response = make_response(content)

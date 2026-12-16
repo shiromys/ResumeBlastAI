@@ -20,6 +20,7 @@ import PaymentBlastTrigger from './components/PaymentBlastTrigger'
 import ContactPage from './components/ContactPage'
 import LegalPage from './components/LegalPage'
 import EmployerNetwork from './components/EmployerNetwork' // ✅ NEW
+import RecruiterCampaignConfirm from './components/RecruiterCampaignConfirm' // ✅ NEW: standalone email-only confirmation page
 import HowItWorksPage from './pages/HowItWorksPage'
 import PricingPage from './pages/PricingPage'
 import ScrollToTop from './components/ScrollToTop' // ✅ ADDED
@@ -409,7 +410,9 @@ function App() {
   const isAdminPage = currentPath === '/admin' && user
   const isContactPage = currentPath === '/contact'
   const isLegalPage = ['/privacy', '/terms', '/refund'].includes(currentPath)
-  const shouldShowFooter = !isAdminPage && !isContactPage
+  // ✅ NEW: the email-only recruiter confirmation page has no nav/menu at all
+  const isCampaignConfirmPage = currentPath.startsWith('/recruiter/confirm/')
+  const shouldShowFooter = !isAdminPage && !isContactPage && !isCampaignConfirmPage
 
   return (
     <div className="app-wrapper">
@@ -418,7 +421,7 @@ function App() {
       <PaymentSuccessHandler />
       <PaymentBlastTrigger />
 
-      {!isRecruiterDashboard && !isAdminPage && !isContactPage && !isLegalPage && (
+      {!isRecruiterDashboard && !isAdminPage && !isContactPage && !isLegalPage && !isCampaignConfirmPage && (
         <Navbar
           user={user}
           isGuest={isGuest}
@@ -431,9 +434,10 @@ function App() {
 
       <main
         className="main-content"
-        style={(isRecruiterDashboard || isAdminPage || isContactPage || isLegalPage) ? { paddingTop: 0 } : {}}
+        style={(isRecruiterDashboard || isAdminPage || isContactPage || isLegalPage || isCampaignConfirmPage) ? { paddingTop: 0 } : {}}
       >
         <Routes>
+          <Route path="/recruiter/confirm/:token" element={<RecruiterCampaignConfirm />} />
           <Route path="/" element={<LandingPage onGetStarted={handleStartBlast} user={user} />} />
 
           <Route path="/thank-you" element={<ThankYouPage />} />
